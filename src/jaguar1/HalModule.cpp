@@ -2,6 +2,7 @@
 
 #include "FirmwareManager.h"
 #include "InitTimer.h"
+#include "InitialGain.h"
 #include "Hal8812PhyReg.h"
 #if defined(DEVOURER_HAVE_8814)
 #include "Hal8814_PhyTables.h"
@@ -105,7 +106,8 @@ bool HalModule::rtw_hal_init(SelectedChannel selectedChannel) {
      * `iw set channel` either). */
     if (_cfg.tuning.phydm_watchdog) {
       _phydmWatchdog = std::make_unique<PhydmWatchdog>(
-          _device, _eepromManager, _radioManagementModule.get(), _logger);
+          _device, _eepromManager, _radioManagementModule.get(), _logger,
+          _cfg.rx.igi && devourer::jaguar1_igi_valid(*_cfg.rx.igi));
       _phydmWatchdog->TickOnce();
       _phydmWatchdog->Start();
     }
@@ -3248,9 +3250,22 @@ void HalModule::phydm_SetIgiFloor_Jaguar() {
    * DIG watchdog walks 0xc50/0xe50 down to this floor under clean RX
    * conditions. Without phydm's watchdog devourer's IGI never moves
    * from the 0x20 BB-table seed and runs ~4 dB less sensitive than the
-   * kernel driver. Match kernel by writing the floor once here. */
-  _device.phy_set_bb_reg(rA_IGI_Jaguar, bMaskByte0, 0x1c);
-  _device.phy_set_bb_reg(rB_IGI_Jaguar, bMaskByte0, 0x1c);
+   * kernel driver. Match kernel by writing the floor once here.
+   *
+   * rx.igi replaces the floor. A value outside the vendor's range is refused,
+   * not clamped: the gain in force is then the documented default, never a
+   * third value that neither the caller nor the vendor chose. */
+  uint8_t igi = devourer::kJaguar1IgiDefault;
+  if (_cfg.rx.igi) {
+    if (devourer::jaguar1_igi_valid(*_cfg.rx.igi))
+      igi = *_cfg.rx.igi;
+    else
+      _logger->warn("rx.igi 0x{:02x} is outside 0x{:02x}..0x{:02x}, ignored",
+                    *_cfg.rx.igi, devourer::kJaguar1IgiMin,
+                    devourer::kJaguar1IgiMax);
+  }
+  _device.phy_set_bb_reg(rA_IGI_Jaguar, bMaskByte0, igi);
+  _device.phy_set_bb_reg(rB_IGI_Jaguar, bMaskByte0, igi);
   if (_eepromManager->version_id.ICType == CHIP_8814A) {
     /* 4-path chip: kernel DIG always writes the same IGI to all four
      * paths (phydm_write_dig_reg covers 0xC50/0xE50/0x1850/0x1A50 for
@@ -3258,8 +3273,8 @@ void HalModule::phydm_SetIgiFloor_Jaguar() {
      * seed — a 4 dB per-path gain imbalance the kernel never has, which
      * skews MRC combining and per-path RSSI. (0x1850/0x1A50 =
      * rC_IGI_Jaguar2 / rD_IGI_Jaguar2.) */
-    _device.phy_set_bb_reg(0x1850, bMaskByte0, 0x1c);
-    _device.phy_set_bb_reg(0x1A50, bMaskByte0, 0x1c);
+    _device.phy_set_bb_reg(0x1850, bMaskByte0, igi);
+    _device.phy_set_bb_reg(0x1A50, bMaskByte0, igi);
   }
 }
 

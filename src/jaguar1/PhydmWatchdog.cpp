@@ -39,9 +39,10 @@ constexpr auto kTickInterval = std::chrono::seconds(2);
 
 PhydmWatchdog::PhydmWatchdog(RtlAdapter device,
                              std::shared_ptr<EepromManager> eepromManager,
-                             RadioManagementModule *radio, Logger_t logger)
+                             RadioManagementModule *radio, Logger_t logger,
+                             bool fixed_igi)
     : _device(device), _eepromManager(eepromManager), _radio(radio),
-      _logger(logger) {}
+      _logger(logger), _fixed_igi(fixed_igi) {}
 
 PhydmWatchdog::~PhydmWatchdog() { Stop(); }
 
@@ -93,6 +94,8 @@ void PhydmWatchdog::TickOnce() {
    * `cur_ig_value`, then on subsequent ticks adjusts and writes
    * to all 4 paths (paths C/D writes are 8814-only; harmless
    * write-only on 8812/8821). */
+  if (_fixed_igi)
+    return;
   if (!_digInitialised) {
     DigInit();
     _digInitialised = true;

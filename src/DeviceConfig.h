@@ -148,8 +148,14 @@ struct DeviceConfig {
      * Jaguar1 8812A/8821A measure it RX-idle (a CAL bracket); Jaguar3 and others
      * leave it invalid (no vendor path). */
     bool abs_noise_floor = false;
-    /* env: DEVOURER_IGI — Jaguar2 fixed initial-gain index override, 7 bits
-     * (unset = 0x40, the FA-rate-validated default). */
+    /* env: DEVOURER_IGI — receive start gain (initial gain index), 7 bits;
+     * a higher index is a lower gain (see InitialGain.h).
+     *  - Jaguar1: fixed for the whole session, 0x1c..0x5a, unset = 0x1c. A
+     *    value outside the range is refused with a warning.
+     *  - Jaguar2: only the starting value, unset = 0x40 (the FA-rate-validated
+     *    default). The dynamic gain loop moves it within 100 ms unless
+     *    tuning.skip_dig is set.
+     *  - Other generations ignore it. */
     std::optional<uint8_t> igi;
     /* env: DEVOURER_ACK_RESPONDER=<unicast mac> — arm the hardware ACK
      * responder at the end of bring-up (src/AckResponder.h): the MAC

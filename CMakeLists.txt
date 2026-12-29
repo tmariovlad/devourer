@@ -755,6 +755,17 @@ target_link_libraries(TxQuiesceSelftest PRIVATE devourer PkgConfig::libusb)
 
 add_test(NAME tx_quiesce_seam COMMAND TxQuiesceSelftest)
 
+# Headless guard for the Jaguar1 receive start gain (rx.igi, BB 0xC50/0xE50):
+# the default write, the configured value on both paths, the refused range, and
+# that channel, bandwidth, calibration and gain-loop code leave it alone. Runs
+# the real bring-up on a scripted register file.
+if(DEVOURER_JAGUAR1)
+    add_executable(Jaguar1IgiSelftest tests/jaguar1_igi_selftest.cpp)
+    target_link_libraries(Jaguar1IgiSelftest PRIVATE devourer PkgConfig::libusb)
+
+    add_test(NAME jaguar1_igi COMMAND Jaguar1IgiSelftest)
+endif()
+
 # Headless guard for the active idle-noise-floor math (src/NoiseFloorMath.h): the
 # phydm sign/pwdb helpers the Jaguar1 0x0FA0 debug-port measurement uses. Pure
 # math, header-only.
