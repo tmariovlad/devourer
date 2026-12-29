@@ -10,6 +10,7 @@
 #include "AmpduMode.h"
 #include "DeviceConfig.h"
 #include "AdapterHealth.h"
+#include "InitialGain.h"
 #include "RxQuality.h"
 #include "RxSense.h"
 #include "SelectedChannel.h"
@@ -531,6 +532,12 @@ public:
    * the delta counters before an observation window, and for any caller
    * sampling faster than a few times a second. */
   virtual RxEnergy GetRxEnergy(bool with_nhm) { (void)with_nhm; return {}; }
+
+  /* The receive start gain read back from the chip once, at the end of bring-up
+   * (see InitialGain.h). Cached: no register access, and unlike GetRxEnergy it
+   * leaves the false-alarm counters alone. Invalid before bring-up and on
+   * generations that do not report it. */
+  virtual devourer::InitialGain GetInitialGain() const { return {}; }
 
   /* Consolidated windowed RX link-quality snapshot (see RxQuality.h) — the
    * runtime feed a closed-loop adaptive-link controller reads instead of

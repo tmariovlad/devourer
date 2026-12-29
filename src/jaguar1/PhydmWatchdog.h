@@ -43,7 +43,8 @@ class PhydmWatchdog {
 public:
   PhydmWatchdog(RtlAdapter device,
                 std::shared_ptr<EepromManager> eepromManager,
-                RadioManagementModule *radio, Logger_t logger);
+                RadioManagementModule *radio, Logger_t logger,
+                bool fixed_igi = false);
   ~PhydmWatchdog();
 
   /* Spawn the watchdog thread. Idempotent. */
@@ -96,6 +97,9 @@ private:
   std::shared_ptr<EepromManager> _eepromManager;
   RadioManagementModule *_radio;
   Logger_t _logger;
+  /* The caller configured the gain index: count false alarms, leave the gain
+   * alone. */
+  bool _fixed_igi;
 
   std::thread _thread;
   std::atomic<bool> _running{false};

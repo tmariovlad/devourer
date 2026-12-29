@@ -178,7 +178,9 @@ private:
    * than the kernel driver. Writing 0x1c once at init matches kernel
    * post-DIG-converged state — last remaining T1 canary divergence on
    * 0xc50/0xe50 that wasn't a real init bug. Safe for monitor RX:
-   * higher sensitivity, lower CCA threshold, no TX-side impact. */
+   * higher sensitivity, lower CCA threshold, no TX-side impact.
+   *
+   * DeviceConfig rx.igi replaces the 0x1c (see InitialGain.h for the range). */
   void phydm_SetIgiFloor_Jaguar();
 };
 

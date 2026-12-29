@@ -98,6 +98,8 @@ void RtlJaguarDevice::InitWrite(SelectedChannel channel) {
 
   if (_cfg.tx.ampdu)
     SetAmpduMode(*_cfg.tx.ampdu); /* DEVOURER_TX_AMPDU_MODE */
+
+  read_back_initial_gain();
 }
 
 /* MP single-tone (CW carrier), Jaguar-1 path A. The RF writes are common to the
@@ -313,6 +315,17 @@ RxEnergy RtlJaguarDevice::GetRxEnergy(bool with_nhm) {
     e.valid_noise_floor = _abs_nf_valid;
   }
   return e;
+}
+
+/* What the chip holds after the channel set and calibration, not what was asked
+ * for: a measurement run needs to know the value really in force. */
+void RtlJaguarDevice::read_back_initial_gain() {
+  _initial_gain.path_a = _device.rtw_read8(rA_IGI_Jaguar) & 0x7F;
+  _initial_gain.path_b = _device.rtw_read8(rB_IGI_Jaguar) & 0x7F;
+  _initial_gain.valid = true;
+  _logger->info("Jaguar1: start gain index 0x{:02x}/0x{:02x} ({})",
+                _initial_gain.path_a, _initial_gain.path_b,
+                _cfg.rx.igi ? "rx.igi set" : "default");
 }
 
 /* Vendor odm_inband_noise_monitor_ac (8812/8821 active-sampling path). MUST run
@@ -1295,6 +1308,8 @@ void RtlJaguarDevice::Init(Action_ParsedRadioPacket packetProcessor,
   if (_cfg.rx.abs_noise_floor &&
       _eepromManager->version_id.ICType != CHIP_8814A)
     measure_idle_noise_floor();
+
+  read_back_initial_gain();
 
   StartRxLoop(std::move(packetProcessor));
 }

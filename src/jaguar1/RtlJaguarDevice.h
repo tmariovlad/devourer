@@ -214,6 +214,9 @@ public:
    * also running it shares/steals these counters. */
   RxEnergy GetRxEnergy(bool with_nhm) override;
 
+  /* The start gain read back at the end of bring-up (paths A and B). */
+  devourer::InitialGain GetInitialGain() const override { return _initial_gain; }
+
   /* Consolidated windowed RX link-quality snapshot (see RxQuality.h) — subsumes
    * GetRxEnergy. Fed per decoded frame in the RX loop via _rxq. */
   devourer::RxQuality GetRxQuality() override {
@@ -311,6 +314,9 @@ public:
    * GetRxEnergy. Left invalid on the 8814A (different vendor path) and when
    * DEVOURER_RX_NOISE_FLOOR is off. */
   void measure_idle_noise_floor();
+  /* Read the start gain of both paths once and log it. */
+  void read_back_initial_gain();
+  devourer::InitialGain _initial_gain;
   int8_t _abs_noise_floor = 0;
   bool _abs_nf_valid = false;
 
