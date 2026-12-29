@@ -24,9 +24,10 @@ namespace devourer {
  * finding the kernel's queue empty in between. `burst_max` = the longest in the window: below the ring's size
  * (n_urbs - retired), the ring never ran dry in it. `full_bursts` (cumulative) = bursts that reached the ring's size:
  * either every buffer was already complete when the thread woke, or the consumer kept falling behind during the
- * burst. `full_us` tells the two apart: the shortest time (us) in the window from the first completion of a full burst
- * to the one that made it full (-1 = no full burst). Far below the time that many packets take to arrive = they were
- * all waiting. The queue is known to be emptied per pass on Linux / Android usbfs only; elsewhere read these values
+ * burst. `full_us` = the shortest time (us) in the window from the first completion of a full burst to the one that
+ * made it full (-1 = no full burst). Far below the time that many packets take to arrive = they were all waiting. A
+ * long time decides nothing: inline consumes are part of it, and one slow consume (see cb_max_us) can itself let the
+ * other buffers fill. The queue is known to be emptied per pass on Linux / Android usbfs only; elsewhere read these values
  * as a lower bound.
  *
  * `retired` (cumulative) = buffers the ring lost for good: the transfer ended in an error or could not be posted
@@ -54,9 +55,8 @@ using RxRingCallback = std::function<void(const RxRingStats &)>;
 
 class RxRingCounters {
 public:
-  /* Start of the ring: `armed0` URBs posted. Called on the RX thread. */
+  /* Start of the ring: `armed0` URBs posted. */
   void reset(int armed0) {
-    _rx_thread = std::this_thread::get_id();
     _armed.store(armed0, std::memory_order_relaxed);
     _min_armed.store(armed0, std::memory_order_relaxed);
   }
@@ -173,8 +173,10 @@ private:
   std::atomic<unsigned long long> _full_bursts{0};
   std::atomic<long long> _full_us{-1};
   std::atomic<unsigned long long> _retired{0};
+  /* The thread that builds the counters is the one that runs the RX loop. Known before the first URB is posted, since
+   * another thread may run a callback from then on. */
+  const std::thread::id _rx_thread = std::this_thread::get_id();
   /* RX thread only. */
-  std::thread::id _rx_thread;
   bool _new_pass = true;
   int _pass_reaped = 0;
   /* The burst in progress; only the callback touches it. */
