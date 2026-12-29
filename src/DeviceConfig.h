@@ -128,8 +128,9 @@ struct DeviceConfig {
     int pool_spare = 0;
     /* env: DEVOURER_RX_RING_MS — cadence (ms) for the diagnostic rx.ring
      * telemetry event (armed-URB depth, min depth in the window, resubmit
-     * failures, max inline-consume latency). Unset/0 = no telemetry (the
-     * default RX path is then byte-for-byte unchanged). */
+     * failures, max inline-consume latency, completions reaped back to
+     * back). Unset/0 = no telemetry: a healthy ring then costs nothing extra.
+     * A buffer lost to an error is logged either way (RxRetireLog.h). */
     std::optional<int> ring_ms;
     /* no env (programmatic only) — consumer of the ring telemetry: called on
      * the RX pump thread once per ring_ms window with the same snapshot the

@@ -773,12 +773,23 @@ target_include_directories(ChannelCenterSelftest PRIVATE
 add_test(NAME channel_center COMMAND ChannelCenterSelftest)
 
 # Headless guard for the async RX ring telemetry counters (src/RxRingStats.h): completion / re-arm / failed
-# resubmit / consume accounting and the snapshot the rx.ring event and DeviceConfig::Rx::on_ring receive.
+# resubmit / consume accounting and the snapshot the rx.ring event and DeviceConfig::Rx::on_ring receive;
+# and the report of buffers the ring lost (src/RxRetireLog.h).
 add_executable(RxRingCountersSelftest tests/rx_ring_counters_selftest.cpp)
 target_include_directories(RxRingCountersSelftest PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src)
+find_package(Threads REQUIRED)
+target_link_libraries(RxRingCountersSelftest PRIVATE Threads::Threads)
 
 add_test(NAME rx_ring_counters COMMAND RxRingCountersSelftest)
+
+# The async RX loop (UsbTransport::rx_loop) over a fake libusb: dry against healthy ring, lost buffers, unplug, stop.
+# The test defines the libusb functions itself, which only ELF linking lets win over the shared library's.
+if(UNIX AND NOT APPLE)
+  add_executable(RxRingLoopSelftest tests/rx_ring_loop_selftest.cpp)
+  target_link_libraries(RxRingLoopSelftest PRIVATE devourer PkgConfig::libusb Threads::Threads)
+  add_test(NAME rx_ring_loop COMMAND RxRingLoopSelftest)
+endif()
 
 # Headless round-trip guard for the 802.11ax HE TX radiotap path
 # (src/RadiotapBuilder.cpp build_he + the shared Radiotap.c field-23 size entry

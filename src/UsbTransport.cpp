@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "Event.h"
+#include "RxRetireLog.h"
 #include "RxRingStats.h"
 #include "UsbDeviceLock.h"
 #include "UsbOpen.h"
@@ -41,6 +42,9 @@ struct AsyncRxShared {
    * periodic rx.ring emit sparse exactly when it matters. */
   bool telemetry = false;
   RxRingCounters ring;
+
+  /* Buffers lost to an error, always on: the callback records, the loop logs. */
+  RxRetireLog retire_log;
 
   /* reorder-pool mode (RxMode::ReorderPool): a free-list of spare RX buffers.
    * On completion the callback swaps a fresh buffer onto the wire and resubmits
@@ -84,14 +88,81 @@ inline void rx_consume(AsyncRxShared *s, const uint8_t *buf, int len) {
   }
 }
 
+inline long long rx_now_us() {
+  return std::chrono::duration_cast<std::chrono::microseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+const char *transfer_status_name(libusb_transfer_status st) {
+  switch (st) {
+  case LIBUSB_TRANSFER_COMPLETED:
+    return "COMPLETED";
+  case LIBUSB_TRANSFER_ERROR:
+    return "ERROR";
+  case LIBUSB_TRANSFER_TIMED_OUT:
+    return "TIMED_OUT";
+  case LIBUSB_TRANSFER_CANCELLED:
+    return "CANCELLED";
+  case LIBUSB_TRANSFER_STALL:
+    return "STALL";
+  case LIBUSB_TRANSFER_NO_DEVICE:
+    return "NO_DEVICE";
+  case LIBUSB_TRANSFER_OVERFLOW:
+    return "OVERFLOW";
+  }
+  return "UNKNOWN";
+}
+
+/* This URB is not posted again. A stop retires the whole ring and is not worth
+ * a word; anything else is a buffer the ring goes on without. `submit_rc` = the
+ * failed resubmit, 0 when the transfer's own status ended it. */
+void rx_retire(AsyncRxShared *s, const libusb_transfer *t, bool stopping,
+               int submit_rc) {
+  if (submit_rc != 0) {
+    s->retire_log.lost("resubmit", libusb_error_name(submit_rc),
+                       submit_rc == LIBUSB_ERROR_NO_DEVICE, rx_now_us());
+    s->ring.on_retired();
+  } else if (!stopping) {
+    s->retire_log.lost("transfer", transfer_status_name(t->status),
+                       t->status == LIBUSB_TRANSFER_NO_DEVICE, rx_now_us());
+    s->ring.on_retired();
+  }
+  /* Last: at zero the loop may free everything behind `s`. */
+  s->active--;
+}
+
+/* Post the URB again with the buffer it holds. `submit_rc` carries the failure of
+ * an earlier try with a spare buffer in, and this try's failure out. */
+bool rx_resubmit_same(AsyncRxShared *s, libusb_transfer *t, bool resubmit,
+                      int &submit_rc) {
+  if (!resubmit)
+    return false;
+  const int earlier_rc = submit_rc;
+  submit_rc = libusb_submit_transfer(t);
+  if (submit_rc != 0) {
+    if (s->telemetry)
+      s->ring.on_resubmit_fail();
+    return false;
+  }
+  if (s->telemetry)
+    s->ring.on_armed(); /* back on the wire */
+  if (earlier_rc != 0)
+    s->retire_log.kept(libusb_error_name(earlier_rc), rx_now_us());
+  return true;
+}
+
 extern "C" void LIBUSB_CALL devourer_rx_cb(libusb_transfer *t) {
   auto *s = static_cast<AsyncRxShared *>(t->user_data);
   /* This URB just completed — it has left the wire until resubmitted. */
-  if (s->telemetry)
+  if (s->telemetry) {
     s->ring.on_complete();
-  const bool resubmit = !(*s->stop)() &&
-                        (t->status == LIBUSB_TRANSFER_COMPLETED ||
-                         t->status == LIBUSB_TRANSFER_TIMED_OUT);
+    s->ring.on_reaped(s->active.load(std::memory_order_relaxed), rx_now_us());
+  }
+  const bool stopping = (*s->stop)();
+  const bool resubmit = !stopping && (t->status == LIBUSB_TRANSFER_COMPLETED ||
+                                      t->status == LIBUSB_TRANSFER_TIMED_OUT);
+  int submit_rc = 0; /* the last resubmit that failed */
   const int rlen = t->status == LIBUSB_TRANSFER_COMPLETED ? t->actual_length : 0;
 
   if (s->reorder) {
@@ -109,7 +180,8 @@ extern "C" void LIBUSB_CALL devourer_rx_cb(libusb_transfer *t) {
        * — the ring is never idle during the slow consume. */
       t->buffer = fresh;
       t->length = s->buf_size;
-      if (libusb_submit_transfer(t) == 0) {
+      submit_rc = libusb_submit_transfer(t);
+      if (submit_rc == 0) {
         if (s->telemetry)
           s->ring.on_armed();
         rx_consume(s, received, rlen);
@@ -129,14 +201,9 @@ extern "C" void LIBUSB_CALL devourer_rx_cb(libusb_transfer *t) {
     /* Pool exhausted (consumer hopelessly behind), submit failed, or teardown:
      * degrade to the inline consume-then-resubmit-same behaviour. */
     rx_consume(s, received, rlen);
-    if (resubmit && libusb_submit_transfer(t) == 0) {
-      if (s->telemetry)
-        s->ring.on_armed();
+    if (rx_resubmit_same(s, t, resubmit, submit_rc))
       return;
-    }
-    if (resubmit && s->telemetry)
-      s->ring.on_resubmit_fail();
-    s->active--;
+    rx_retire(s, t, stopping, submit_rc);
     return;
   }
 
@@ -156,7 +223,8 @@ extern "C" void LIBUSB_CALL devourer_rx_cb(libusb_transfer *t) {
        * microseconds and the ring stays armed through any consumer stall. */
       t->buffer = fresh;
       t->length = s->buf_size;
-      if (libusb_submit_transfer(t) == 0) {
+      submit_rc = libusb_submit_transfer(t);
+      if (submit_rc == 0) {
         if (s->telemetry)
           s->ring.on_armed();
         if (rlen > 0) {
@@ -183,27 +251,17 @@ extern "C" void LIBUSB_CALL devourer_rx_cb(libusb_transfer *t) {
      * cascade an inline consume would trigger. */
     if (rlen > 0 && s->telemetry)
       s->ring.on_dropped();
-    if (resubmit && libusb_submit_transfer(t) == 0) {
-      if (s->telemetry)
-        s->ring.on_armed();
+    if (rx_resubmit_same(s, t, resubmit, submit_rc))
       return;
-    }
-    if (resubmit && s->telemetry)
-      s->ring.on_resubmit_fail();
-    s->active--;
+    rx_retire(s, t, stopping, submit_rc);
     return;
   }
 
   /* Default async ring: consume inline, then resubmit the same URB. */
   rx_consume(s, t->buffer, rlen);
-  if (resubmit && libusb_submit_transfer(t) == 0) {
-    if (s->telemetry)
-      s->ring.on_armed(); /* back on the wire */
+  if (rx_resubmit_same(s, t, resubmit, submit_rc))
     return;
-  }
-  if (resubmit && s->telemetry)
-    s->ring.on_resubmit_fail();
-  s->active--; /* not resubmitted -> this URB is done */
+  rx_retire(s, t, stopping, submit_rc); /* not resubmitted -> this URB is done */
 }
 } // namespace
 
@@ -307,6 +365,7 @@ void UsbTransport::rx_loop(
   for (int i = n_urbs; i < n_pool; i++)
     if (bufs[i])
       sh.free_bufs.push_back(bufs[i]);
+  int start_rc = 0; /* why the ring starts with fewer URBs than asked for */
   for (int i = 0; i < n_urbs; i++) {
     if (!bufs[i])
       continue; /* alloc failed — skip this URB (buffer freed in the sweep) */
@@ -324,10 +383,12 @@ void UsbTransport::rx_loop(
      * as a defensive no-op should a backend still surface a timeout. */
     libusb_fill_bulk_transfer(t, _dev_handle, _info.bulk_in_ep, bufs[i],
                               buf_size, devourer_rx_cb, &sh, 0);
-    if (libusb_submit_transfer(t) == 0) {
+    const int rc = libusb_submit_transfer(t);
+    if (rc == 0) {
       xfers.push_back(t);
       sh.active++;
     } else {
+      start_rc = rc;
       libusb_free_transfer(t);
     }
   }
@@ -336,6 +397,9 @@ void UsbTransport::rx_loop(
                 spsc ? "spsc-fat" : reorder ? "reorder-pool" : "async",
                 sh.active.load(), static_cast<int>(sh.free_bufs.size()), zc,
                 n_pool - zc);
+  if (start_rc != 0)
+    _logger->warn("RX ring: starts with {} of {} USB buffers (submit {})",
+                  sh.active.load(), n_urbs, libusb_error_name(start_rc));
   /* spsc-fat: the consumer thread. The pump callback only reaps + re-arms +
    * enqueues; this thread drains the queue and runs on_data, returning each
    * buffer to the pool. Joined at teardown after the URBs are drained. */
@@ -367,10 +431,24 @@ void UsbTransport::rx_loop(
      * URB submission above and this seed. */
     sh.ring.reset(sh.active.load(std::memory_order_relaxed));
   }
+  const auto log_lost_buffers = [&](bool ending) {
+    RxRetireLog::Line line;
+    if (!sh.retire_log.pending() ||
+        !sh.retire_log.take(rx_now_us(), ending, sh.active.load(), n_urbs,
+                            line))
+      return;
+    if (line.warn)
+      _logger->warn("{}", line.text);
+    else
+      _logger->info("{}", line.text);
+  };
   auto last_ring = std::chrono::steady_clock::now();
   while (!should_stop() && sh.active > 0) {
     struct timeval tv {0, 100000};
+    if (sh.telemetry)
+      sh.ring.begin_pass();
     libusb_handle_events_timeout_completed(_ctx, &tv, nullptr);
+    log_lost_buffers(false);
     if (sh.telemetry) {
       const auto now = std::chrono::steady_clock::now();
       if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_ring)
@@ -401,12 +479,17 @@ void UsbTransport::rx_loop(
             .f("empties", st.empties)
             .f("dropped", st.dropped)
             .f("pool_free", st.pool_free)
-            .f("qdepth", st.qdepth);
+            .f("qdepth", st.qdepth)
+            .f("burst_max", st.burst_max)
+            .f("full_bursts", st.full_bursts)
+            .f("full_us", st.full_us)
+            .f("retired", st.retired);
         if (_on_ring)
           _on_ring(st);
       }
     }
   }
+  log_lost_buffers(true); /* before the cancels: they empty the ring */
   for (auto *t : xfers)
     libusb_cancel_transfer(t);
   while (sh.active > 0) {
