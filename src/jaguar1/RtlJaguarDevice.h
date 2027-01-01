@@ -307,6 +307,14 @@ public:
   void SetRxPathMask(uint8_t mask);
   int GetRxPathMask();
 
+  /* The receive start gain of the running chip (see InitialGain.h), on every
+   * path, and what paths A and B hold afterwards: one register write and one
+   * read per path, no wait. An index outside the range is not written. It lasts
+   * until the next call or bring-up; a channel set does not move it. Not
+   * together with the opt-in gain loop (tuning.phydm_watchdog), which writes
+   * the same registers. */
+  devourer::InitialGain SetInitialGain(int igi);
+
   /* Active idle-noise-floor CAL (8812A/8821A only). The vendor
    * odm_inband_noise_monitor_ac debug-port path stops CK320/CK88 and resets
    * BB/PMAC/CCK, which wedges a live bulk-IN RX DMA — so it MUST run RX-idle.

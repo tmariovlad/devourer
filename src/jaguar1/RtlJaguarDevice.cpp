@@ -1506,6 +1506,23 @@ void RtlJaguarDevice::SetRxPathMask(uint8_t mask) {
   _device.rtw_write8(0x808, mask);
 }
 
+devourer::InitialGain RtlJaguarDevice::SetInitialGain(int igi) {
+  if (devourer::jaguar1_igi_valid(igi)) {
+    const uint8_t v = static_cast<uint8_t>(igi);
+    _device.rtw_write8(rA_IGI_Jaguar, v);
+    _device.rtw_write8(rB_IGI_Jaguar, v);
+    if (_eepromManager->version_id.ICType == CHIP_8814A) {
+      _device.rtw_write8(0x1850, v); /* paths C and D */
+      _device.rtw_write8(0x1A50, v);
+    }
+  }
+  devourer::InitialGain held;
+  held.path_a = _device.rtw_read8(rA_IGI_Jaguar) & 0x7F;
+  held.path_b = _device.rtw_read8(rB_IGI_Jaguar) & 0x7F;
+  held.valid = true;
+  return held;
+}
+
 int RtlJaguarDevice::GetRxPathMask() {
   return _radioManagement->phy_query_bb_reg_public(0x808, 0x000000ff);
 }

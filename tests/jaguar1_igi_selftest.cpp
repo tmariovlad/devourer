@@ -243,6 +243,29 @@ void test_readback_is_a_read() {
   CHECK(g.valid && g.path_a == 0x2A && g.path_b == 0x20);
 }
 
+/* Moved on the running chip: one write per path and nothing else, read back,
+ * and a channel set leaves it. */
+void test_live() {
+  Rig r{devourer::DeviceConfig{}};
+  r.dev->InitWrite(k165);
+  r.chip->gain_writes.clear();
+  auto g = r.dev->SetInitialGain(0x2A);
+  CHECK(g.valid && g.path_a == 0x2A && g.path_b == 0x2A);
+  const auto &w = r.chip->gain_writes;
+  CHECK(w.size() == 2 && w[0] == std::make_pair(uint16_t{0x0C50}, uint8_t{0x2A}) &&
+        w[1] == std::make_pair(uint16_t{0x0E50}, uint8_t{0x2A}));
+  r.dev->SetMonitorChannel({157, 0, CHANNEL_WIDTH_20});
+  (void)r.dev->GetRxEnergy(false);
+  CHECK(r.a() == 0x2A && r.b() == 0x2A);
+  for (int bad : {-1, 0x1B, 0x5B, 0x11C}) {
+    g = r.dev->SetInitialGain(bad);
+    CHECK(g.path_a == 0x2A && g.path_b == 0x2A);
+  }
+  r.chip->stuck_path_b = 0x2A;
+  g = r.dev->SetInitialGain(0x1C);
+  CHECK(g.path_a == 0x1C && g.path_b == 0x2A);
+}
+
 } /* namespace */
 
 int main() {
@@ -253,6 +276,7 @@ int main() {
   test_dynamic_gain_loop_yields();
   test_noise_measurement_restores();
   test_readback_is_a_read();
+  test_live();
   if (failures == 0)
     std::printf("jaguar1_igi: all checks passed\n");
   return failures == 0 ? 0 : 1;
